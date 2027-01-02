@@ -20,6 +20,10 @@ export interface Ui {
   divider(props?: UiProps): UiNode;
   /** Has the button that closes the dialog. */
   dialogHeader(props: UiProps): UiNode;
+  button(props: UiProps): UiNode;
+  settingsList(props: UiProps, rows: UiNode[]): UiNode;
+  settingsRow(props: UiProps, control: UiNode): UiNode;
+  select(props: UiProps): UiNode;
 }
 
 export interface Signal<T extends unknown[] = []> {
@@ -38,6 +42,7 @@ export interface View {
 export interface Route {
   kind: string;
   server?: string;
+  directory?: string;
   sessionId?: string;
 }
 
@@ -51,7 +56,7 @@ export interface Services {
   App: { Route(): Route; RouteChanged: Signal<[Route]> };
   Server: {
     RequestAsync(method: "GET", path: string): Promise<ServerResponse>;
-    RpcAsync(id: string, method: string, input: object, options?: { directory?: string }): Promise<ServerResponse>;
+    RpcAsync(id: string, method: string, input: object, options?: { directory?: string; server?: string }): Promise<ServerResponse>;
     OnEvent(prefix: string): Signal<[{ type: string; data: unknown }]>;
     Connected: Signal<[boolean]>;
   };
@@ -61,7 +66,7 @@ export interface Services {
     Changed: Signal<[]>;
   };
   Store: { Value<T>(name: string, initial: T): { Get(): T; Set(value: T): void; Changed: Signal<[T]> } };
-  Layout: { Narrow(): boolean };
+  Layout: { Narrow(): boolean; OpenSettings(page?: string): void };
   Tabs: { Open(spec: { sessionId: string; server?: string }): unknown };
   Dialog: { Open(id: string): void; IsOpen(id: string): boolean };
 }
@@ -70,6 +75,7 @@ export interface WindowContext {
   CreateSignal(): ScriptSignal;
   GetService<Name extends keyof Services>(name: Name): Services[Name];
   AddCommand(spec: { id: string; title: string; group?: string; run: () => void }): unknown;
+  AddSettingsPage(spec: { id: string; title: string; description: string; render: (view: View) => UiNode }): unknown;
   AddTitlebarItem(spec: {
     id: string;
     alwaysInTitlebar?: boolean;

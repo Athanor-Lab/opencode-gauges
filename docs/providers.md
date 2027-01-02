@@ -1,6 +1,8 @@
 # Providers
 
-The card uses the sign-in you already have in OpenCode. For Claude through [Meridian](meridian.md), list your custom provider IDs in the plugin options.
+The card uses the sign-in you already have in OpenCode. For Claude through [Meridian](meridian.md), select your provider in `/quota-providers` or Settings → Gauges and choose Meridian. Gauges only asks a Meridian server when you choose it or list the provider in `options.meridian`. It never tries to detect one.
+
+All windows share the choice for the same provider ID and base URL. Gauges saves it alongside the token setting in `~/.local/state/opencode-gauges/settings.json` on the OpenCode server, without URLs or keys.
 
 | Shows | Providers |
 | --- | --- |

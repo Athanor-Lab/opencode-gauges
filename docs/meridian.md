@@ -4,7 +4,17 @@
 
 ## Enable it
 
-In `~/.config/opencode/opencode.json` or `opencode.jsonc`, tell Gauges which of your providers go through Meridian. [Meridian's guide](https://github.com/rynfar/meridian/blob/main/docs/agents.md#opencode) points OpenCode's own `anthropic` provider at the proxy, so for most people it's that one:
+If OpenCode already sends prompts to Meridian, run `/quota-providers` in the terminal, or open Settings → Gauges in the desktop app. Select the provider and choose Meridian. For `team-proxy/claude-opus-5-6` the provider is `team-proxy`. [Meridian's guide](https://github.com/rynfar/meridian/blob/main/docs/agents.md#opencode) uses `anthropic`.
+
+The terminal and desktop share your choice in every folder. Gauges saves it beside the token setting in `~/.local/state/opencode-gauges/settings.json` on the OpenCode server. It keeps the provider ID and a fingerprint of the base URL, without the URL or key. A different base URL has its own choice. Switch back to the old URL and the old choice applies again.
+
+Choose Automatic to use the usual source or Disabled to skip quota requests. Automatic never asks a server whether it runs Meridian. These choices leave the way OpenCode sends prompts unchanged.
+
+Select a model from that provider and open a session. The limits are in the sidebar and in the desktop cards, `/quota` shows them in a notification, and `/quota-now` asks for them again.
+
+## Set it in the configuration file
+
+If you already use `options.meridian` from 0.8.0, you can leave it in `~/.config/opencode/opencode.json` or `opencode.jsonc`. Listed providers start on Meridian, including at a new base URL. A choice in `/quota-providers` or Settings → Gauges overrides the list for that provider and base URL. Choose Meridian again to follow the list again.
 
 ```json
 {
@@ -23,8 +33,6 @@ In `~/.config/opencode/opencode.json` or `opencode.jsonc`, tell Gauges which of 
 ```
 
 The object takes the place of `"opencode-gauges"` in `plugins`. Your other plugins, providers and models stay as they are.
-
-Then select a model from that provider and open a session. The limits are in the sidebar and in the desktop cards, `/quota` shows them in a notification, and `/quota-now` asks for them again.
 
 ## A provider with another name
 
@@ -61,9 +69,9 @@ HTTP works only on the same computer (`localhost`, `127.0.0.0/8` or `::1`). A re
 
 ## What Gauges reads
 
-- Gauges uses the listed provider's `settings.baseURL` and `settings.apiKey`. Set `MERIDIAN_API_KEY` in the OpenCode server's environment for the example above. If your proxy accepts a placeholder, `"apiKey": "x"` also works. Protect shared servers with a real proxy key.
+- Gauges uses the provider's `settings.baseURL` and `settings.apiKey`. Set `MERIDIAN_API_KEY` in the OpenCode server's environment for the example above. If your proxy accepts a placeholder, `"apiKey": "x"` also works. Protect shared servers with a real proxy key.
 - Use the API base URL without embedded credentials, a query or a fragment. Gauges keeps any path prefix, adds `/v1` if needed and requests [`GET /v1/usage/quota`](https://github.com/rynfar/meridian/blob/main/MONITORING.md#usage-limits). It sends the proxy key in the authorization header and refuses redirects. It never forwards a saved Claude login.
 - A `five_hour` bucket with `utilization: 0.42` means 42% used. Gauges shows five-hour, weekly and model-specific limits. It skips expired windows and missing percentages, and keeps genuine zeroes. If Meridian serves cached figures, the card's age reflects the oldest reading shown.
 - With extra usage turned on, the card also says how much was spent on it. Claude can count the requests of a proxy there and not in the plan: then the plan's windows don't move, and that amount does.
 - If the limits look wrong, check the active profile on Meridian. Sessions pinned to another profile or routed to another account can have different limits. After a profile change, use `/quota-now` to refresh. Gauges doesn't request the list of all profiles.
-- If `/quota` reports a configuration problem, check the provider ID, `baseURL` or `apiKey` it names. For an HTTP error, confirm your reverse proxy serves the quota route as well as `/v1/messages`. If no limits appear, check that the ID is listed in `options.meridian`. Right after Meridian starts, and while Anthropic doesn't tell it the limits, the card says that there are no numbers yet, or keeps the last ones, and asks again by itself.
+- If `/quota` reports a configuration problem, check the provider ID, `baseURL` or `apiKey` it names. For an HTTP error, confirm your reverse proxy serves the quota route as well as `/v1/messages`. If no limits appear, check that `/quota-providers` shows Meridian for that provider. Right after Meridian starts, and while Anthropic doesn't tell it the limits, the card says that there are no numbers yet, or keeps the last ones, and asks again by itself.

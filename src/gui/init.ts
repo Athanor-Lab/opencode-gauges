@@ -4,9 +4,10 @@
  */
 import { PITSTOP_EVENT, PITSTOP_ID } from "../pause.js";
 import { isFolderGone } from "../session.js";
-import { RPC_ID, SETTINGS_EVENT } from "../types.js";
+import { PROVIDERS_EVENT, RPC_ID, SETTINGS_EVENT } from "../types.js";
 import type { Task, Ui, WindowContext } from "./host.js";
 import { activityLines, clockKey, planCard, sessionCard, sessionDetails } from "./model.js";
+import { createProviderSettings } from "./provider-settings.js";
 import { createStore, type ModelRef } from "./store.js";
 import { createView } from "./view.js";
 
@@ -17,6 +18,8 @@ const LOOK_TICKS = 5;
 const MIN_WINDOW = 960;
 /** The dialog with everything about the session. */
 const DETAILS = "session";
+/** The page in Settings. */
+const PAGE = "gauges";
 /** What changes the context of a session. */
 const CHANGES = new Set(["session.step.ended", "session.compaction.ended", "session.revert.committed", "session.model.selected"]);
 
@@ -65,13 +68,37 @@ module.exports = plugin.defineWindow((ctx) => {
     return route.kind === "session" && route.sessionId ? { id: route.sessionId, server: route.server } : null;
   }
 
+  const providers = createProviderSettings(ui, server, task, changed, (event) => store.handle(PROVIDERS_EVENT, event));
+  // Settings can have its own route with no folder. Keep the project it was opened from.
+  let project: { directory?: string; server?: string } = {};
+  function projectDirectory() {
+    const id = store.routed();
+    return (id && store.session(id)?.location.directory) || project.directory;
+  }
+  ctx.AddSettingsPage({
+    id: PAGE,
+    title: "Gauges",
+    description: "Choose where each provider's limits come from in every window.",
+    render: () => {
+      changed.Version();
+      return providers.render(projectDirectory(), project.server);
+    },
+  });
+
   function follow(): void {
     const route = app.Route();
-    void store.open(sessionOnScreen()?.id, route.server ?? undefined);
+    const keep = route.kind === "settings" && (!route.server || route.server === project.server);
+    project = {
+      directory: route.directory ?? (keep ? projectDirectory() : undefined),
+      server: route.server ?? (keep ? project.server : undefined),
+    };
+    providers.reset();
+    void store.open(sessionOnScreen()?.id, project.server);
   }
 
-  for (const prefix of ["session.", "form.", "permission.", SETTINGS_EVENT, PITSTOP_EVENT])
+  for (const prefix of ["session.", "form.", "permission.", SETTINGS_EVENT, PROVIDERS_EVENT, PITSTOP_EVENT])
     server.OnEvent(prefix).Connect((event) => {
+      if (event.type === PROVIDERS_EVENT) providers.reset();
       store.handle(event.type, event.data);
       const { sessionID } = event.data as { sessionID?: string };
       if (CHANGES.has(event.type) && sessionID === store.routed() && dialog.IsOpen(DETAILS)) void store.loadContext();
@@ -87,6 +114,7 @@ module.exports = plugin.defineWindow((ctx) => {
     void loadPauses();
   });
   models.Changed.Connect(() => {
+    providers.reset();
     store.followProvider();
     changed.Fire();
   });
@@ -133,6 +161,7 @@ module.exports = plugin.defineWindow((ctx) => {
     dialog.Open(DETAILS);
   }
   ctx.AddCommand({ id: "session", title: "Limits: show the session's details", group: "Limits", run: showDetails });
+  ctx.AddCommand({ id: "providers", title: "Limits: configure providers", group: "Limits", run: () => layout.OpenSettings(PAGE) });
   ctx.AddDialog({
     id: DETAILS,
     title: "Session",

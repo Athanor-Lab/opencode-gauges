@@ -8,7 +8,7 @@ import { PAGE_SIZE as PAGE, readEarlierUsage, splitByModel, type ModelUsage } fr
 import { meridianState } from "../providers/meridian.js";
 import { roundTokens, type Round } from "../round.js";
 import { isSameModel, modelKey, quotaTarget, type Prices, type QuotaTarget, type Tokens } from "../session.js";
-import { DEFAULT_SETTINGS, SETTINGS_EVENT, type QuotaState, type Settings } from "../types.js";
+import { DEFAULT_SETTINGS, PROVIDERS_EVENT, SETTINGS_EVENT, type ProviderEvent, type QuotaState, type Settings } from "../types.js";
 
 export const STARTUP_MAX_AGE_MS = 5 * 60_000;
 export const REPLY_MIN_AGE_MS = 15_000;
@@ -91,7 +91,7 @@ export function createStore(host: StoreHost) {
   /** What sessions used before their last change of model, with the last model. */
   const earlier = new Map<string, { lastKey: string; usage: ModelUsage[] }>();
   /** By folder and provider. Null is a provider that has no limits to show. */
-  const limits = new Map<string, QuotaState | null>();
+  const limits = new Map<string, { target: QuotaTarget; state: QuotaState | null }>();
   /** What fills the context of the session in the details. Null when OpenCode can't tell. */
   let context: { id: string; usage: ContextUsage | null } | undefined;
   let prices: Prices = new Map();
@@ -254,13 +254,13 @@ export function createStore(host: StoreHost) {
     }
     if (output && output.state !== undefined) {
       failures = 0;
-      limits.set(key, output.state);
+      limits.set(key, { target, state: output.state });
     } else {
       // The server part starts a little after the window.
       if (++failures < PATIENCE) return host.later(RETRY_S, () => {
         if (shown === shownProvider) void refreshLimits(target, maxAgeMs);
       });
-      limits.set(key, { ...(limits.get(key) ?? EMPTY), error: "no_server" });
+      limits.set(key, { target, state: { ...(limits.get(key)?.state ?? EMPTY), error: "no_server" } });
     }
     host.changed();
   }
@@ -270,8 +270,8 @@ export function createStore(host: StoreHost) {
     const target = shownProvider;
     if (!target) return;
     const output = await host.api.rpc<LimitsOutput>("limits", { ...target.ids, maxAgeMs: null }, target.directory);
-    if (target !== shownProvider || output?.state === undefined || isDeepEqual(output.state, limits.get(target.key))) return;
-    limits.set(target.key, output.state);
+    if (target !== shownProvider || output?.state === undefined || isDeepEqual(output.state, limits.get(target.key)?.state)) return;
+    limits.set(target.key, { target, state: output.state });
     host.changed();
   }
 
@@ -380,6 +380,17 @@ export function createStore(host: StoreHost) {
   }
 
   function handle(type: string, data: unknown): void {
+    if (type === PROVIDERS_EVENT) {
+      const { providerID } = data as ProviderEvent;
+      for (const [key, { target }] of limits) if (target.providerID === providerID) limits.delete(key);
+      if (shownProvider?.providerID === providerID) {
+        // A request for the previous source may still be on its way.
+        shownProvider = undefined;
+        followProvider();
+      }
+      host.changed();
+      return;
+    }
     if (type === PITSTOP_EVENT) {
       pauses = readPauses(data);
       host.changed();
@@ -547,7 +558,7 @@ export function createStore(host: StoreHost) {
     limits: () => {
       // The session can already be cached while open() waits for its latest details.
       const provider = routed ? providerOf(routed) : undefined;
-      const state = provider ? (limits.get(provider.key) ?? null) : null;
+      const state = provider ? (limits.get(provider.key)?.state ?? null) : null;
       return state?.name === "Meridian" ? meridianState(state, host.now()) : state;
     },
   };
