@@ -37,14 +37,14 @@ const login = (accessToken: string, expiresAt: number) =>
 const save = (text: string) => writeFile(join(folder, ".credentials.json"), text);
 
 /** A Claude Code that writes down how it was run, and then saves the login in `renewed` if there is one. */
-async function pretendClaude(): Promise<() => Promise<string>> {
+async function pretendClaude(exitCode = 0): Promise<() => Promise<string>> {
   const [runs, renewed, saved] = ["runs", "renewed", ".credentials.json"].map((name) => join(folder, name));
   // What npm installs on Windows.
   const isWindows = process.platform === "win32";
   const path = join(folder, isWindows ? "claude.cmd" : "claude");
   const script = isWindows
-    ? ["@echo off", `echo %*>>"${runs}"`, `if exist "${renewed}" copy /y "${renewed}" "${saved}" >nul`].join("\r\n")
-    : ["#!/bin/sh", `echo "$@" >> "${runs}"`, `[ ! -e "${renewed}" ] || cp "${renewed}" "${saved}"`].join("\n");
+    ? ["@echo off", `echo %*>>"${runs}"`, `if exist "${renewed}" copy /y "${renewed}" "${saved}" >nul`, `exit /b ${exitCode}`].join("\r\n")
+    : ["#!/bin/sh", `echo "$@" >> "${runs}"`, `[ ! -e "${renewed}" ] || cp "${renewed}" "${saved}"`, `exit ${exitCode}`].join("\n");
   await writeFile(path, `${script}\n`);
   await chmod(path, 0o755);
   process.env["OPENCODE_CLAUDE_PATH"] = path;
@@ -88,7 +88,7 @@ test("a refused login that stays the same is tried once", async () => {
 
 test("a login that can't be renewed asks for a new one", async () => {
   await save(login("old", Date.now() - 1000));
-  await pretendClaude("exit 1");
+  await pretendClaude(1);
   expect(await fetchUsage()).toEqual({ ok: false, error: "expired" });
   process.env["OPENCODE_CLAUDE_PATH"] = join(folder, "missing");
   expect(await fetchUsage()).toEqual({ ok: false, error: "expired" });
@@ -96,7 +96,7 @@ test("a login that can't be renewed asks for a new one", async () => {
 
 test("without a network, an expired login isn't blamed", async () => {
   await save(login("old", Date.now() - 1000));
-  await pretendClaude("exit 1");
+  await pretendClaude(1);
   globalThis.fetch = (() => Promise.reject(new Error("offline"))) as unknown as typeof fetch;
   expect(await fetchUsage()).toEqual({ ok: false, error: "network" });
 });
