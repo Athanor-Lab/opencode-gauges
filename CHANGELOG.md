@@ -4,6 +4,10 @@ What changed for the people who use the plugin. The rules for the numbers are in
 
 ## Unreleased
 
+### Added
+
+- Choose Automatic, Meridian or Disabled for each connected provider with `/quota-providers` or in Settings → Gauges in the desktop app. All windows share the choice. The `meridian` option from 0.8.0 still works until you choose another source.
+
 ## 0.8.0 (2027-01-02)
 
 ### Added

@@ -7,8 +7,8 @@ import { afterEach, expect, mock } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import type { LimitsInput } from "./rpc.js";
-import type { QuotaState, Settings } from "./types.js";
+import type { LimitsInput, ProvidersInput } from "./rpc.js";
+import type { ProviderChoice, QuotaState, Settings } from "./types.js";
 
 /** The room OpenCode leaves in its sidebar. The part that scrolls keeps a column for the scrollbar. */
 export const FOOTER_WIDTH = 38;
@@ -78,6 +78,8 @@ export function createContext(options: Record<string, unknown> = {}) {
     limits: (_id: string): QuotaState | null => null,
     asked: [] as LimitsInput[],
     settings: { fullTokens: false } as Settings,
+    providers: [] as ProviderChoice[],
+    choices: [] as Array<[string | undefined, ProvidersInput]>,
     isBroken: false,
     pitstop: null as object | null,
     /** What fills a session's context. An older OpenCode can't tell. */
@@ -169,6 +171,14 @@ export function createContext(options: Record<string, unknown> = {}) {
         settings: async (change: Partial<Settings>) => {
           if (server.isBroken) throw new Error("unavailable");
           return { ...Object.assign(server.settings, change) };
+        },
+        providers: async (input: ProvidersInput, options?: { location: { directory: string } }) => {
+          server.choices.push([options?.location.directory, input]);
+          if (server.isBroken) throw new Error("unavailable");
+          const { change } = input;
+          if (change) server.providers = server.providers.map((item) =>
+            item.scope === change.scope ? { ...item, source: change.source } : item);
+          return { providers: server.providers };
         },
       }),
     },

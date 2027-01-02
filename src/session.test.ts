@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { barCells, effortDots, sparkline } from "./graphics.js";
-import { costOf, newTokens, parsePrices, sumTokens } from "./session.js";
+import { costOf, newTokens, parsePrices, sourcesFor, sumTokens } from "./session.js";
 
 const PRICES = parsePrices("claude-opus-5-6\t0.000004\t0.00002\t0.000005\t2E-7\nbroken\tx\n");
 const usage = (modelName: string, cost = 0, id = "opus", providerID = "anthropic") => ({
@@ -71,4 +71,13 @@ test("sparkline scales to the highest shown value", () => {
 test("effortDots shows the level", () => {
   expect(effortDots("xhigh")).toBe("●●●●○");
   expect(effortDots("turbo")).toBeNull();
+});
+
+test("Meridian is offered to a provider with an address, or to one that has it already", () => {
+  const choice = { providerID: "work", scope: "a", configured: false };
+  const offered = (source: "automatic" | "meridian", hasAddress: boolean) =>
+    sourcesFor({ ...choice, source, hasAddress }).map(({ label }) => label);
+  expect(offered("automatic", true)).toEqual(["Automatic", "Meridian", "Disabled"]);
+  expect(offered("automatic", false)).toEqual(["Automatic", "Disabled"]);
+  expect(offered("meridian", false)).toEqual(["Automatic", "Meridian", "Disabled"]);
 });

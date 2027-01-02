@@ -167,6 +167,12 @@ function clockOf(ms, nowMs) {
 var RPC_ID = "opencode-gauges";
 var CLAUDE_ID = "claude-agent";
 var SETTINGS_EVENT = `rpc.${RPC_ID}.settings`;
+var PROVIDERS_EVENT = `rpc.${RPC_ID}.providers`;
+var SOURCES = [
+  { value: "automatic", label: "Automatic" },
+  { value: "meridian", label: "Meridian" },
+  { value: "disabled", label: "Disabled" }
+];
 var DEFAULT_SETTINGS = { fullTokens: false };
 
 // src/session.ts
@@ -174,8 +180,12 @@ function quotaTarget(directory, providerID, id = providerID) {
   return {
     key: JSON.stringify([directory, providerID, id]),
     directory,
+    providerID,
     ids: id === providerID ? { id } : { id, providerID }
   };
+}
+function sourcesFor({ hasAddress, source }) {
+  return SOURCES.filter(({ value }) => value !== "meridian" || hasAddress || source === "meridian");
 }
 function isFolderGone(answer) {
   return answer?._tag === "LocationNotFoundError";
@@ -784,6 +794,91 @@ function clockKey(state, now) {
   return [card.age, card.error, card.reset?.left, ...card.rows.flatMap((row) => [row.reset, row.pace])].join("|");
 }
 
+// src/gui/provider-settings.ts
+function createProviderSettings(ui, server, task2, changed, onSave) {
+  let page;
+  async function load(current, change, refresh = false) {
+    if (current !== page || change && current.isOld)
+      return;
+    if (change)
+      current.isSaving = true;
+    if (!refresh || current.error === "load")
+      current.error = undefined;
+    changed.Fire();
+    const ask = (directory) => server.RpcAsync(RPC_ID, "providers", change ? { change } : {}, { directory, server: current.server }).catch(() => null);
+    let result = await ask(current.directory);
+    if (current.directory && result && !result.ok && isFolderGone(result.json))
+      result = await ask();
+    if (current !== page)
+      return;
+    if (change)
+      current.isSaving = false;
+    const output = result?.ok && result.json?.output;
+    if (output) {
+      current.providers = output.providers;
+      if (change)
+        onSave({ providerID: change.providerID });
+    } else {
+      current.error = change ? "save" : "load";
+    }
+    changed.Fire();
+  }
+  function render(directory, target) {
+    if (!page || page.directory !== directory || page.server !== target || page.isOld && !page.isSaving) {
+      const previous = page && page.directory === directory && page.server === target ? page : undefined;
+      const current = {
+        directory,
+        server: target,
+        providers: previous?.providers,
+        isSaving: false,
+        isOld: false,
+        error: previous?.error
+      };
+      page = current;
+      task2.defer(() => void load(current, undefined, true));
+    }
+    const current = page;
+    const children = [];
+    if (current.error) {
+      children.push(ui.row({ gap: 8 }, [
+        ui.text(current.error === "save" ? "The quota source couldn't be saved" : "The providers couldn't be loaded"),
+        ui.button({ text: "Reload", onPress: () => void load(current) })
+      ]));
+    }
+    if (!current.providers) {
+      if (!current.error)
+        children.push(ui.loader({}));
+    } else if (!current.providers.length) {
+      children.push(ui.text("No providers connected"));
+    } else {
+      const rows = current.providers.map((choice) => {
+        const { providerID, source, scope, configured } = choice;
+        return ui.settingsRow({
+          id: `gauges-source-${providerID}`,
+          title: providerID,
+          description: configured ? "Set in options.meridian" : undefined
+        }, ui.select({
+          options: sourcesFor(choice),
+          value: source,
+          disabled: current.isSaving,
+          onChange: ({ value }) => {
+            const next = SOURCES.find((option) => option.value === value);
+            if (!current.isSaving && next && next.value !== source)
+              load(current, { providerID, scope, source: next.value });
+          }
+        }));
+      });
+      children.push(ui.settingsList({ title: "Quota source" }, rows));
+    }
+    return ui.col({ gap: 12 }, children);
+  }
+  function reset() {
+    if (page)
+      page.isOld = true;
+  }
+  return { render, reset };
+}
+
 // src/models.ts
 var PAGE_SIZE = 100;
 async function readEarlierUsage(session, last, readPage) {
@@ -1026,14 +1121,14 @@ function createStore(host) {
     }
     if (output && output.state !== undefined) {
       failures = 0;
-      limits.set(key, output.state);
+      limits.set(key, { target, state: output.state });
     } else {
       if (++failures < PATIENCE)
         return host.later(RETRY_S, () => {
           if (shown === shownProvider)
             refreshLimits(target, maxAgeMs);
         });
-      limits.set(key, { ...limits.get(key) ?? EMPTY, error: "no_server" });
+      limits.set(key, { target, state: { ...limits.get(key)?.state ?? EMPTY, error: "no_server" } });
     }
     host.changed();
   }
@@ -1042,9 +1137,9 @@ function createStore(host) {
     if (!target)
       return;
     const output = await host.api.rpc("limits", { ...target.ids, maxAgeMs: null }, target.directory);
-    if (target !== shownProvider || output?.state === undefined || isDeepEqual(output.state, limits.get(target.key)))
+    if (target !== shownProvider || output?.state === undefined || isDeepEqual(output.state, limits.get(target.key)?.state))
       return;
-    limits.set(target.key, output.state);
+    limits.set(target.key, { target, state: output.state });
     host.changed();
   }
   async function loadContext() {
@@ -1154,6 +1249,18 @@ function createStore(host) {
       host.changed();
   }
   function handle(type, data) {
+    if (type === PROVIDERS_EVENT) {
+      const { providerID } = data;
+      for (const [key, { target }] of limits)
+        if (target.providerID === providerID)
+          limits.delete(key);
+      if (shownProvider?.providerID === providerID) {
+        shownProvider = undefined;
+        followProvider();
+      }
+      host.changed();
+      return;
+    }
     if (type === PITSTOP_EVENT) {
       pauses = readPauses(data);
       host.changed();
@@ -1311,7 +1418,7 @@ function createStore(host) {
     context: () => context && context.id === routed ? context.usage : undefined,
     limits: () => {
       const provider = routed ? providerOf(routed) : undefined;
-      const state = provider ? limits.get(provider.key) ?? null : null;
+      const state = provider ? limits.get(provider.key)?.state ?? null : null;
       return state?.name === "Meridian" ? meridianState(state, host.now()) : state;
     }
   };
@@ -1620,6 +1727,7 @@ var TICK_S = 1;
 var LOOK_TICKS = 5;
 var MIN_WINDOW = 960;
 var DETAILS = "session";
+var PAGE = "gauges";
 var CHANGES = new Set(["session.step.ended", "session.compaction.ended", "session.revert.committed", "session.model.selected"]);
 var plugin = require("@opencode/plugin");
 var ui = require("@opencode/ui");
@@ -1657,12 +1765,35 @@ module.exports = plugin.defineWindow((ctx) => {
     const route = app.Route();
     return route.kind === "session" && route.sessionId ? { id: route.sessionId, server: route.server } : null;
   }
+  const providers = createProviderSettings(ui, server, task, changed, (event) => store.handle(PROVIDERS_EVENT, event));
+  let project = {};
+  function projectDirectory() {
+    const id = store.routed();
+    return id && store.session(id)?.location.directory || project.directory;
+  }
+  ctx.AddSettingsPage({
+    id: PAGE,
+    title: "Gauges",
+    description: "Choose where each provider's limits come from in every window.",
+    render: () => {
+      changed.Version();
+      return providers.render(projectDirectory(), project.server);
+    }
+  });
   function follow() {
     const route = app.Route();
-    store.open(sessionOnScreen()?.id, route.server ?? undefined);
+    const keep = route.kind === "settings" && (!route.server || route.server === project.server);
+    project = {
+      directory: route.directory ?? (keep ? projectDirectory() : undefined),
+      server: route.server ?? (keep ? project.server : undefined)
+    };
+    providers.reset();
+    store.open(sessionOnScreen()?.id, project.server);
   }
-  for (const prefix of ["session.", "form.", "permission.", SETTINGS_EVENT, PITSTOP_EVENT])
+  for (const prefix of ["session.", "form.", "permission.", SETTINGS_EVENT, PROVIDERS_EVENT, PITSTOP_EVENT])
     server.OnEvent(prefix).Connect((event) => {
+      if (event.type === PROVIDERS_EVENT)
+        providers.reset();
       store.handle(event.type, event.data);
       const { sessionID } = event.data;
       if (CHANGES.has(event.type) && sessionID === store.routed() && dialog.IsOpen(DETAILS))
@@ -1680,6 +1811,7 @@ module.exports = plugin.defineWindow((ctx) => {
     loadPauses();
   });
   models.Changed.Connect(() => {
+    providers.reset();
     store.followProvider();
     changed.Fire();
   });
@@ -1720,6 +1852,7 @@ module.exports = plugin.defineWindow((ctx) => {
     dialog.Open(DETAILS);
   }
   ctx.AddCommand({ id: "session", title: "Limits: show the session's details", group: "Limits", run: showDetails });
+  ctx.AddCommand({ id: "providers", title: "Limits: configure providers", group: "Limits", run: () => layout.OpenSettings(PAGE) });
   ctx.AddDialog({
     id: DETAILS,
     title: "Session",

@@ -35,7 +35,7 @@ The same three cards live in the terminal's sidebar:
 opencode plugin add opencode-gauges
 ```
 
-It uses the sign-in you already have in OpenCode. In the desktop app, choose **Enable** when it asks. If you use Claude through [Meridian](https://github.com/Athanor-Lab/opencode-gauges/blob/master/docs/meridian.md), tell Gauges which providers use your proxy.
+It uses the sign-in you already have in OpenCode. In the desktop app, choose **Enable** when it asks. If you use Claude through [Meridian](https://github.com/Athanor-Lab/opencode-gauges/blob/master/docs/meridian.md), choose your proxy in `/quota-providers` or in Settings → Gauges.
 
 Requires OpenCode 2.5.1 or later, and 2.6.7 or later for the desktop app. Still on OpenCode V1? Use the [`v1` branch](https://github.com/Athanor-Lab/opencode-gauges/tree/v1).
 
@@ -67,6 +67,7 @@ The card follows the model of the session: change model, and it shows that provi
 - A saved sign-in is sent only to the provider it belongs to, over HTTPS.
 - For Claude Agent, it reads the login that Claude Code saved on your computer, and never changes it. When it expires, Claude Code itself renews it.
 - For Meridian, Gauges sends only the proxy key to the configured server. Remote servers require HTTPS. HTTP works on loopback, including Meridian's default `http://127.0.0.1:3456/v1`.
+- Gauges never tries a server to find out whether it runs Meridian. You choose which providers use it.
 - The cards receive names, percentages and amounts, never a key.
 - There is no telemetry, and no server in between.
 
@@ -76,11 +77,20 @@ The card follows the model of the session: change model, and it shows that provi
 | --- | --- |
 | `/quota` | Shows the current limits in a notification |
 | `/quota-now` | Fetches them right away |
+| `/quota-providers` | Chooses where the limits of each provider come from |
 | `/quota-session` | Opens the session's details, like a click on the card |
 | `/quota-tokens` | Switches between `524K` and `524,454` |
 | `/quota-refresh` | After every prompt, or every 30 seconds to 5 minutes |
 
 In the desktop app, the **Limits** button in the title bar hides and shows the cards.
+
+Run `/quota-providers` or open Settings → Gauges in the desktop app. Choose a connected provider, then choose where its limits come from:
+
+- Automatic uses the sign-in you have in OpenCode, as before.
+- Meridian asks the proxy at the provider's base URL. Only a provider with a base URL of its own has this choice.
+- Disabled hides the limits and skips quota requests, even with `/quota-now`. Gauges also returns no limits when opencode-pitstop asks for that provider ID.
+
+The terminal and desktop share your choice in every folder. If two projects use the same provider ID with different base URLs, each server has its own choice. Your choice overrides `options.meridian` for that provider and base URL.
 
 <details>
 <summary><b>Options for the terminal</b></summary>

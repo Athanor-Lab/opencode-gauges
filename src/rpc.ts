@@ -1,7 +1,7 @@
 import { Rpc } from "@opencode/plugin/rpc";
 import type { Totals } from "./session.js";
 import { PITSTOP_ID } from "./pause.js";
-import { RPC_ID, type QuotaState, type Settings } from "./types.js";
+import { RPC_ID, SOURCES, type ProviderChange, type ProviderChoice, type QuotaState, type Settings } from "./types.js";
 
 const SETTINGS = {
   type: "object",
@@ -27,12 +27,35 @@ export const Quotas = Rpc.define({
         required: ["id", "maxAgeMs"],
         additionalProperties: false,
       },
-      output: { type: "object", properties: { state: { type: ["object", "null"] } }, required: ["state"] },
+      output: {
+        type: "object",
+        properties: { state: { type: ["object", "null"] }, disabled: { type: "boolean" } },
+        required: ["state"],
+      },
     },
     /** Reads the settings that hold in every window, after changing the given ones. */
     settings: {
       input: { type: "object", properties: SETTINGS.properties, additionalProperties: false },
       output: SETTINGS,
+    },
+    providers: {
+      input: {
+        type: "object",
+        properties: {
+          change: {
+            type: "object",
+            properties: {
+              providerID: { type: "string" },
+              scope: { type: "string" },
+              source: { type: "string", enum: SOURCES.map(({ value }) => value) },
+            },
+            required: ["providerID", "scope", "source"],
+            additionalProperties: false,
+          },
+        },
+        additionalProperties: false,
+      },
+      output: { type: "object", properties: { providers: { type: "array", items: { type: "object" } } }, required: ["providers"] },
     },
     /** The list prices of ~/.claude/pricing.tsv, for windows that can't read files. */
     prices: {
@@ -40,8 +63,25 @@ export const Quotas = Rpc.define({
       output: { type: "object", properties: { prices: { type: "object" } }, required: ["prices"] },
     },
   },
-  events: { settings: { schema: SETTINGS } },
+  events: {
+    settings: { schema: SETTINGS },
+    providers: {
+      schema: {
+        type: "object",
+        properties: { providerID: { type: "string" } },
+        required: ["providerID"],
+      },
+    },
+  },
 });
+
+export interface ProvidersInput {
+  change?: ProviderChange;
+}
+
+export interface ProvidersOutput {
+  providers: ProviderChoice[];
+}
 
 /** Nothing changes when it is empty. */
 export type SettingsInput = Partial<Settings>;
@@ -54,6 +94,7 @@ export interface LimitsInput {
 
 export interface LimitsOutput {
   state: QuotaState | null;
+  disabled?: boolean;
 }
 
 export interface PricesOutput {

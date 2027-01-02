@@ -7,11 +7,11 @@ import { PlanCard, SessionCard } from "./cards.js";
 import { planTitle, renderPanel } from "./format.js";
 import { createEarlierReader } from "./models-reader.js";
 import { PITSTOP_EVENT, readPauses, type Pause } from "./pause.js";
-import { PitStop, Quotas, type LimitsOutput, type SettingsInput } from "./rpc.js";
+import { PitStop, Quotas, type LimitsOutput, type ProvidersInput, type ProvidersOutput, type SettingsInput } from "./rpc.js";
 import { loadPrices } from "./pricing.js";
 import { SessionDialog } from "./session-dialog.js";
-import { isFolderGone, quotaTarget, type Prices, type QuotaTarget } from "./session.js";
-import { SETTINGS_EVENT, type QuotaState, type Settings } from "./types.js";
+import { isFolderGone, quotaTarget, sourcesFor, type Prices, type QuotaTarget } from "./session.js";
+import { PROVIDERS_EVENT, SETTINGS_EVENT, SOURCES, type ProviderEvent, type QuotaState, type Settings } from "./types.js";
 
 const TICK_MS = 5_000;
 const STARTUP_MAX_AGE_MS = 5 * 60_000;
@@ -42,8 +42,10 @@ export default Plugin.define({
     const [settings, updateSettings] = context.storage.store("settings", {
       initial: { refreshSeconds: 0 },
     });
-    // By folder and provider. Null is a provider that has no limits to show.
-    const [states, setStates] = createSignal<Record<string, QuotaState | null>>({});
+    // By folder and provider. A null state means there are no limits to show.
+    const [states, setStates] = createSignal<Record<string, LimitsOutput>>({});
+    // Keep the identity until a source changes, so an old answer can't bring the card back.
+    const sources = new Map<string, ProviderEvent>();
     const [now, setNow] = createSignal(Date.now());
     // Null until the server part tells it.
     const [pauses, setPauses] = createSignal<readonly Pause[]>([]);
@@ -64,28 +66,93 @@ export default Plugin.define({
       const route = context.ui.router.current();
       return route.type === "session" ? providerOf(route.sessionID) : undefined;
     }, undefined, { equals: (a, b) => a?.key === b?.key });
-    const stateOf = (target: QuotaTarget | undefined) => target && states()[target.key];
+    const stateOf = (target: QuotaTarget | undefined) => target && states()[target.key]?.state;
 
     let failures = 0;
     /** Null only looks at what is already known, also from other windows. */
     async function update(target: QuotaTarget | undefined, maxAgeMs: number | null) {
       if (!target) return;
       const { key, directory, ids } = target;
+      const source = sources.get(key) ?? { providerID: target.providerID };
+      sources.set(key, source);
       const input = { ...ids, maxAgeMs };
       try {
-        const { state } = (await quotas.limits(input, { location: { directory } }).catch((error: unknown) => {
+        const output = (await quotas.limits(input, { location: { directory } }).catch((error: unknown) => {
           // The window's folder is still there.
           if (isFolderGone(error)) return quotas.limits(input);
           throw error;
         })) as unknown as LimitsOutput;
+        if (sources.get(key) !== source) return;
         failures = 0;
-        setStates((all) => ({ ...all, [key]: state }));
+        setStates((all) => ({ ...all, [key]: output }));
       } catch {
+        if (sources.get(key) !== source) return;
         // The server part starts a little after the sidebar.
         if (++failures < PATIENCE) return;
-        setStates((all) => ({ ...all, [key]: { ...(all[key] ?? EMPTY), error: "no_server" } }));
+        setStates((all) => ({ ...all, [key]: { state: { ...(all[key]?.state ?? EMPTY), error: "no_server" } } }));
       }
       setNow(Date.now());
+    }
+
+    function sourceChanged(change: ProviderEvent) {
+      const target = current();
+      for (const [key, source] of sources) {
+        if (change.providerID !== source.providerID) continue;
+        sources.delete(key);
+        setStates((all) => {
+          const next = { ...all };
+          delete next[key];
+          return next;
+        });
+      }
+      if (target?.providerID === change.providerID) return update(target, STARTUP_MAX_AGE_MS);
+    }
+
+    async function chooseProvider() {
+      const route = context.ui.router.current();
+      const session = route.type === "session" ? sessions.get(route.sessionID) : undefined;
+      const directory = session?.location.directory ?? context.location?.directory;
+      let location = directory ? { location: { directory } } : undefined;
+      const ask = (input: ProvidersInput) =>
+        (location ? quotas.providers(input, location) : quotas.providers(input)) as Promise<ProvidersOutput>;
+      const answer = await ask({})
+        .catch((error: unknown) => {
+          if (!location || !isFolderGone(error)) throw error;
+          // The window's folder is still there, and the limits come from it too.
+          location = undefined;
+          return ask({});
+        })
+        .catch(() => null);
+      if (!answer) return context.ui.toast.show({ message: "The providers couldn't be loaded", variant: "warning" });
+      if (!answer.providers.length) return context.ui.toast.show({ message: "No providers connected", variant: "info" });
+
+      const labelOf = (source: string) => SOURCES.find((item) => item.value === source)?.label;
+      const providerID = await context.ui.dialog.select({
+        title: "Configure provider limits",
+        current: session?.model?.providerID,
+        options: answer.providers.map(({ providerID, source, configured }) => ({
+          title: providerID,
+          value: providerID,
+          description: configured ? "Meridian (set in options.meridian)" : labelOf(source),
+        })),
+      });
+      const choice = answer.providers.find((item) => item.providerID === providerID);
+      if (!choice || providerID === undefined) return;
+      const source = await context.ui.dialog.select({
+        title: `Quota source for ${providerID}`,
+        current: choice.source,
+        options: sourcesFor(choice).map(({ label, value }) => ({ title: label, value })),
+      });
+      if (!source || source === choice.source) return;
+      const target = current();
+      const before = target && sources.get(target.key);
+      try {
+        await ask({ change: { providerID, source, scope: choice.scope } });
+      } catch {
+        return context.ui.toast.show({ message: "The quota source couldn't be saved", variant: "warning" });
+      }
+      // The event may already have reached this window.
+      if (!target || sources.get(target.key) === before) await sourceChanged({ providerID });
     }
 
     /** Reads the settings, after changing the given ones. They hold in every window. */
@@ -125,6 +192,7 @@ export default Plugin.define({
       tracker.handle(details, Date.now());
       if (details.type === PITSTOP_EVENT) setPauses(readPauses(details.data));
       if (details.type === SETTINGS_EVENT) setFullTokens((details.data as Settings).fullTokens);
+      if (details.type === PROVIDERS_EVENT) void sourceChanged(details.data as ProviderEvent);
       if (settings.refreshSeconds === 0 && endsReply(details)) {
         void update(providerOf((details.data as { sessionID: string }).sessionID), REPLY_MIN_AGE_MS);
       }
@@ -170,16 +238,18 @@ export default Plugin.define({
       ),
     });
 
-    /** Null is a provider without limits, and undefined one that hasn't answered yet. */
-    function whyNoLimits(state: null | undefined): string {
+    function whyNoLimits(output: LimitsOutput | undefined): string {
       if (context.ui.router.current().type !== "session") return "Open a session to see its limits";
-      if (state === null) return "This provider doesn't tell its limits";
+      if (output?.disabled) return "Limits are disabled for this provider. Change this in /quota-providers";
+      if (output?.state === null) return "This provider doesn't tell its limits";
       return "The limits are on their way, try again in a moment";
     }
 
     function showPanel(title: string | null, duration: number) {
-      const state = stateOf(current());
-      if (!state) return context.ui.toast.show({ message: whyNoLimits(state), variant: "info" });
+      const target = current();
+      const output = target && states()[target.key];
+      const state = output?.state;
+      if (!state) return context.ui.toast.show({ message: whyNoLimits(output), variant: "info" });
       context.ui.toast.show({
         title: title ?? planTitle(state, Date.now()).name,
         message: renderPanel(state, Date.now()),
@@ -257,6 +327,14 @@ export default Plugin.define({
             if (isFull === undefined || (await syncSettings({ fullTokens: isFull }))) return;
             context.ui.toast.show({ message: "The setting couldn't be saved", variant: "warning" });
           },
+        },
+        {
+          id: "quota.providers",
+          title: "Limits: configure providers",
+          group: "Limits",
+          palette: true,
+          slash: { name: "quota-providers" },
+          run: chooseProvider,
         },
       ],
     }));

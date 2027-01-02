@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildGui, OUTPUT } from "../../scripts/build-gui.js";
 import type { LimitsInput } from "../rpc.js";
-import type { QuotaState } from "../types.js";
+import type { ProviderChoice, QuotaState } from "../types.js";
 
 const ROOT = join(import.meta.dir, "..", "..");
 
@@ -49,7 +49,7 @@ const ui = new Proxy(
     get: (_, type: string) => (first?: unknown, second?: unknown) =>
       typeof first === "string"
         ? { type, props: { ...(second as object), [type === "text" ? "text" : "name"]: first }, children: [] }
-        : { type, props: { ...(first as object) }, children: (second as Node[] | undefined) ?? [] },
+        : { type, props: { ...(first as object) }, children: type === "settingsRow" ? [second] : (second as Node[] | undefined) ?? [] },
   },
 );
 
@@ -127,7 +127,8 @@ async function start(
     sessionId?: string | null;
     narrow?: boolean;
     limits?: QuotaState | null;
-    limitsFor?: (directory: string) => Promise<QuotaState>;
+    limitsFor?: (directory: string) => Promise<QuotaState | null>;
+    failSave?: boolean | Promise<boolean>;
     /** The session's folder isn't there any more. */
     isFolderDeleted?: boolean;
     serverPart?: boolean;
@@ -160,7 +161,7 @@ async function start(
   const routes = signal<[unknown]>();
   const focus = signal<[boolean]>();
   const later: Array<{ seconds: number; run: () => void }> = [];
-  let route =
+  let route: { kind: string; sessionId?: string; server?: string; directory?: string } =
     options.sessionId === null
       ? { kind: "home" }
       : { kind: "session", sessionId: options.sessionId ?? "root", server: "local" };
@@ -170,6 +171,13 @@ async function start(
   let button: any;
   const commands: Record<string, () => void> = {};
   const settings = { fullTokens: false };
+  const providers: ProviderChoice[] = [
+    { providerID: "claude-agent", source: "automatic", scope: "a", configured: false, hasAddress: true },
+    { providerID: "office", source: "meridian", scope: "o", configured: true, hasAddress: true },
+  ];
+  const providerCalls: unknown[] = [];
+  const settingsOpened: unknown[] = [];
+  let page: any;
   let slot: any;
   let dialog: any;
   let isDialogOpen = false;
@@ -221,6 +229,15 @@ async function start(
           return { ok: true, status: 200, json: { output: { state } } };
         }
         if (method === "settings") Object.assign(settings, input);
+        if (method === "providers") {
+          providerCalls.push([location, input]);
+          if (input.change && await options.failSave) return { ok: false, status: 500 };
+          if (input.change) {
+            const item = providers.find((item) => item.providerID === input.change.providerID)!;
+            item.source = input.change.source;
+          }
+          return { ok: true, status: 200, json: { output: { providers: structuredClone(providers) } } };
+        }
         const output =
           method === "settings"
             ? { ...settings }
@@ -231,7 +248,7 @@ async function start(
                   },
                 }
               : {
-                  state: input.id === "claude-agent" ? (options.limits === undefined ? LIMITS : options.limits) : null,
+                  state: input.id === "claude-agent" && providers[0]?.source !== "disabled" ? (options.limits === undefined ? LIMITS : options.limits) : null,
                 };
         return { ok: true, status: 200, json: { output } };
       },
@@ -256,7 +273,7 @@ async function start(
         Changed: hiddenChanged,
       }),
     },
-    Layout: { Narrow: () => options.narrow === true },
+    Layout: { Narrow: () => options.narrow === true, OpenSettings: (id?: string) => void settingsOpened.push(id) },
     Tabs: { Open: (spec: unknown) => void opened.push(spec) },
     Dialog: { Open: () => void (isDialogOpen = true), IsOpen: () => isDialogOpen },
   };
@@ -276,6 +293,7 @@ async function start(
     AddTitlebarItem: (spec: unknown) => ((button = spec), { Refresh: () => {} }),
     AddSlot: (spec: unknown) => (slot = spec),
     AddDialog: (spec: unknown) => (dialog = spec),
+    AddSettingsPage: (spec: unknown) => (page = spec),
     FocusChanged: focus,
     Disposing: signal(),
   });
@@ -303,6 +321,17 @@ async function start(
       await settle();
     },
     settings,
+    providerCalls,
+    providers,
+    settingsOpened,
+    configure: () => commands["providers"]!(),
+    page,
+    drawSettings: (): Node => page.render({ Memo: (_: string, __: string, build: () => Node) => build() }, {}),
+    settingsRoute: async (directory?: string, server?: string) => {
+      route = { kind: "settings", directory, server };
+      routes.fire(route);
+      await settle();
+    },
     focus: focus.fire,
     /** The server has a new session from now on. */
     create: (id: string) => void (sessions[id] = session(id)),
@@ -325,6 +354,179 @@ async function start(
 }
 
 const ended = (sessionID: string) => ["session.execution.succeeded", { sessionID }] as const;
+
+describe("provider settings", () => {
+  test("the settings page uses the session's project, including after navigating to Settings", async () => {
+    const app = await start();
+    expect(app.page?.title).toBe("Gauges");
+    await app.settingsRoute();
+    app.drawSettings();
+    await settle();
+    const page = app.drawSettings();
+    expect(texts(page).join(" ")).not.toContain(DIRECTORY);
+    const rows = all(page).filter((node) => node.type === "settingsRow");
+    expect(rows.map((node) => node.props["title"])).toEqual(["claude-agent", "office"]);
+    // Settings search and the app find a row by an ID that stays.
+    expect(rows.map((node) => node.props["id"])).toEqual(["gauges-source-claude-agent", "gauges-source-office"]);
+    const [first, second] = all(page).filter((node) => node.type === "select");
+    expect(first?.props["value"]).toBe("automatic");
+    expect(first?.props["options"].map((item: any) => item.label)).toEqual(["Automatic", "Meridian", "Disabled"]);
+    expect(second?.props).toMatchObject({ disabled: false, value: "meridian" });
+    expect(rows[1]?.props["description"]).toContain("options.meridian");
+    first!.props["onChange"]({ value: "disabled" });
+    await settle();
+    expect(app.providerCalls).toEqual([
+      [{ server: "local", directory: DIRECTORY }, {}],
+      [{ server: "local", directory: DIRECTORY }, { change: { providerID: "claude-agent", scope: "a", source: "disabled" } }],
+    ]);
+    expect(all(app.drawSettings()).find((node) => node.type === "select")?.props["value"]).toBe("disabled");
+    await app.open("root");
+    expect(card(app.draw(), "Claude plan")).toEqual([]);
+  });
+
+  test("the rows stay when the page hears of its own change", async () => {
+    const app = await start();
+    await app.settingsRoute();
+    app.drawSettings();
+    await settle();
+    const rows = () => all(app.drawSettings()).filter((node) => node.type === "settingsRow");
+    const select = () => all(app.drawSettings()).find((node) => node.type === "select")!.props;
+    expect(select()["disabled"]).toBe(false);
+    select()["onChange"]({ value: "disabled" });
+    expect(select()["disabled"]).toBe(true);
+    await settle();
+    // The server tells every window, this one too.
+    app.events("rpc.opencode-gauges.providers", { providerID: "claude-agent" });
+    const page = app.drawSettings();
+    expect(all(page).some((node) => node.type === "loader")).toBe(false);
+    expect(rows()).toHaveLength(2);
+    expect(select()).toMatchObject({ value: "disabled", disabled: false });
+    await settle();
+    expect(select()["value"]).toBe("disabled");
+    expect(app.providerCalls).toHaveLength(3);
+  });
+
+  test("from Home the user can override a choice from options.meridian", async () => {
+    const app = await start({ sessionId: null });
+    app.drawSettings();
+    await settle();
+    const page = app.drawSettings();
+    expect(texts(page).join(" ")).not.toContain("Open a folder");
+    const office = all(page).filter((node) => node.type === "select")[1]!;
+    expect(office.props).toMatchObject({ disabled: false, value: "meridian" });
+    office.props["onChange"]({ value: "automatic" });
+    await settle();
+    expect(app.providerCalls).toEqual([
+      [{ server: undefined, directory: undefined }, {}],
+      [{ server: undefined, directory: undefined }, { change: { providerID: "office", scope: "o", source: "automatic" } }],
+    ]);
+  });
+
+  test("a deleted project still shows the providers used by its card", async () => {
+    const app = await start({ isFolderDeleted: true });
+    app.drawSettings();
+    await settle();
+    expect(all(app.drawSettings()).filter((node) => node.type === "select")).toHaveLength(2);
+    expect(app.providerCalls).toEqual([[{ server: "local", directory: undefined }, {}]]);
+  });
+
+  test("offers Meridian only with a base URL and refreshes the list on a change", async () => {
+    const app = await start();
+    app.providers[0]!.hasAddress = false;
+    app.drawSettings();
+    await settle();
+    const page = () => all(app.drawSettings());
+    const [first, second] = page().filter((node) => node.type === "select");
+    expect(first?.props["options"].map((item: any) => item.label)).toEqual(["Automatic", "Disabled"]);
+    expect(second?.props["options"].map((item: any) => item.label)).toEqual(["Automatic", "Meridian", "Disabled"]);
+    expect(page().filter((node) => node.type === "settingsRow").map((node) => node.props["description"])).toEqual([
+      undefined,
+      "Set in options.meridian",
+    ]);
+    // Both the card and the page ask again.
+    app.asked.length = 0;
+    app.providers[0]!.source = "disabled";
+    await app.emit("rpc.opencode-gauges.providers", { providerID: "claude-agent" });
+    expect(app.asked).toEqual([{ id: "claude-agent", maxAgeMs: 300_000 }]);
+    app.drawSettings();
+    await settle();
+    expect(page().find((node) => node.type === "select")?.props["value"]).toBe("disabled");
+  });
+
+  test("the command palette opens the page", async () => {
+    const app = await start();
+    app.configure();
+    expect(app.settingsOpened).toEqual(["gauges"]);
+  });
+
+  test("an old control can't change the new project's settings; failed saves leave the old choice visible", async () => {
+    const app = await start({ sessionId: null, failSave: true });
+    await app.settingsRoute("/one", "local");
+    app.drawSettings();
+    await settle();
+    const select = () => all(app.drawSettings()).find((node) => node.type === "select")!.props;
+    const old = select();
+    await app.settingsRoute("/two", "other");
+    old["onChange"]({ value: "meridian" });
+    app.drawSettings();
+    await settle();
+    expect(app.providerCalls).toHaveLength(2);
+    select()["onChange"]({ value: "meridian" });
+    await settle();
+    expect(texts(app.drawSettings()).join(" ")).toContain("couldn't be saved");
+    expect(select()["value"]).toBe("automatic");
+  });
+
+  test("a competing change doesn't hide a failed save on the same settings page", async () => {
+    const pending = Promise.withResolvers<boolean>();
+    const app = await start({ failSave: pending.promise });
+    app.drawSettings();
+    await settle();
+    const select = () => all(app.drawSettings()).find((node) => node.type === "select")!.props;
+    select()["onChange"]({ value: "disabled" });
+    app.providers[0]!.source = "meridian";
+    await app.emit("rpc.opencode-gauges.providers", { providerID: "claude-agent" });
+    app.drawSettings();
+    pending.resolve(true);
+    await settle();
+    app.drawSettings();
+    await settle();
+    expect(texts(app.drawSettings()).join(" ")).toContain("couldn't be saved");
+    expect(select()).toMatchObject({ value: "meridian", disabled: false });
+  });
+
+  test("a successful refresh clears an earlier loading error", async () => {
+    const options = { serverPart: false, sessionId: null };
+    const app = await start(options);
+    app.drawSettings();
+    await settle();
+    expect(texts(app.drawSettings()).join(" ")).toContain("couldn't be loaded");
+    options.serverPart = true;
+    await app.emit("rpc.opencode-gauges.providers", { providerID: "claude-agent" });
+    app.drawSettings();
+    await settle();
+    expect(texts(app.drawSettings()).join(" ")).not.toContain("couldn't be loaded");
+    expect(all(app.drawSettings()).filter((node) => node.type === "select")).toHaveLength(2);
+  });
+
+  test("a terminal choice updates the page and a pending response can't restore the old card", async () => {
+    const first = Promise.withResolvers<QuotaState>();
+    let calls = 0;
+    const app = await start({ limitsFor: async () => ++calls === 1 ? first.promise : null });
+    app.drawSettings();
+    await settle();
+    await app.emit("rpc.opencode-gauges.providers", { providerID: "other" });
+    expect(calls).toBe(1);
+    app.providers[0]!.source = "disabled";
+    await app.emit("rpc.opencode-gauges.providers", { providerID: "claude-agent" });
+    app.drawSettings();
+    first.resolve(LIMITS);
+    await settle();
+    expect(calls).toBe(2);
+    expect(card(app.draw(), "Claude plan")).toEqual([]);
+    expect(all(app.drawSettings()).find((node) => node.type === "select")?.props["value"]).toBe("disabled");
+  });
+});
 
 describe("the session's details", () => {
   const CONTEXT = {
@@ -787,6 +989,17 @@ describe("fetching the limits", () => {
   test("a session whose folder was deleted has the limits all the same", async () => {
     const app = await start({ isFolderDeleted: true });
     expect(card(app.draw(), "Claude plan")).toContain("77%");
+  });
+
+  test("a late reading for a deleted folder cannot undo a change in the fallback folder", async () => {
+    const first = Promise.withResolvers<QuotaState>();
+    let calls = 0;
+    const app = await start({ isFolderDeleted: true, limitsFor: async () => ++calls === 1 ? first.promise : null });
+    await app.emit("rpc.opencode-gauges.providers", { providerID: "claude-agent" });
+    first.resolve(LIMITS);
+    await settle();
+    expect(card(app.draw(), "Claude plan")).toEqual([]);
+    expect(calls).toBe(2);
   });
 
   test("keeps the cached card visible while reopening a known session", async () => {

@@ -86,6 +86,6 @@ It differs from the terminal in a few places:
 - A click on a subagent opens it, and Esc goes back.
 - In the session's details the colors of the parts are always the same, because the app's themes don't have a list of them.
 - The server part reads `~/.claude/pricing.tsv`, so the file has to be on the machine where the server runs.
-- `animate`, `rounded` and the `/quota` commands are for the terminal only. The command palette has *Limits: show the session's details*, and *Limits: short or full token numbers*, which does the same as `/quota-tokens`: the choice holds in the app and in every terminal.
+- `animate`, `rounded` and the `/quota` commands are for the terminal only. The command palette has *Limits: show the session's details*, and *Limits: short or full token numbers*, which does the same as `/quota-tokens`: the choice holds in the app and in every terminal. *Limits: configure providers* opens Settings → Gauges, which does the same as `/quota-providers`.
 
 It was tested with OpenCode Desktop 2.6.7 and 2.7.0.

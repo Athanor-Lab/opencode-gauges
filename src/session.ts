@@ -1,5 +1,5 @@
 import { formatDollars } from "./format.js";
-import { CLAUDE_ID } from "./types.js";
+import { CLAUDE_ID, SOURCES, type ProviderChoice } from "./types.js";
 
 export interface Tokens {
   input: number;
@@ -29,11 +29,17 @@ export function quotaTarget(directory: string, providerID: string, id = provider
   return {
     key: JSON.stringify([directory, providerID, id]),
     directory,
+    providerID,
     ids: id === providerID ? { id } : { id, providerID },
   };
 }
 
 export type QuotaTarget = ReturnType<typeof quotaTarget>;
+
+/** A provider without a base URL of its own can't be a Meridian. */
+export function sourcesFor({ hasAddress, source }: ProviderChoice) {
+  return SOURCES.filter(({ value }) => value !== "meridian" || hasAddress || source === "meridian");
+}
 
 /** What OpenCode answers about a folder that was deleted. Its sessions are still there. */
 export function isFolderGone(answer: unknown): boolean {

@@ -2,8 +2,9 @@ import { Plugin } from "@opencode/plugin";
 import { loadPrices } from "./pricing.js";
 import { createLimitsReader } from "./reader.js";
 import { createListener } from "./replies.js";
-import { Quotas, type LimitsInput, type SettingsInput } from "./rpc.js";
+import { Quotas, type LimitsInput, type ProvidersInput, type SettingsInput } from "./rpc.js";
 import { createSettings } from "./settings.js";
+import { createSources } from "./sources.js";
 
 // Shared by every folder the server has open.
 const settings = createSettings();
@@ -12,7 +13,8 @@ const settings = createSettings();
 export default Plugin.define({
   id: "opencode-gauges",
   async setup(context) {
-    const readLimits = createLimitsReader(context);
+    const sources = createSources(context, settings);
+    const readLimits = createLimitsReader(context, undefined, settings);
 
     const { events } = await context.rpc.register(Quotas, {
       limits: async (input) => {
@@ -26,6 +28,14 @@ export default Plugin.define({
         const changed = await settings.set({ fullTokens });
         await events.emit("settings", { ...changed });
         return { ...changed };
+      },
+      providers: async (input) => {
+        const { change } = input as ProvidersInput;
+        if (change) {
+          await sources.save(change);
+          await events.emit("providers", { providerID: change.providerID });
+        }
+        return { providers: await sources.list() };
       },
       prices: async () => ({ prices: Object.fromEntries(await loadPrices()) }),
     });
