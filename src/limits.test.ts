@@ -69,7 +69,8 @@ test("remembers the limits on disk, never the keys", async () => {
     pretend("5.00");
     await createLimits({ file }).get("deepseek", 0, key("very-secret-key"));
     expect(await readFile(file, "utf-8")).not.toContain("very-secret");
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    // Windows has no such permissions: there the user's own folder keeps the others out.
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect((await createLimits({ file }).get("deepseek", null, key("very-secret-key")))?.rows).toHaveLength(1);
     expect(asked).toBe(1);
   } finally {
