@@ -1,0 +1,2 @@
+# Windows would change the ends of the lines, and the built file has to be the same everywhere.
+* text=auto eol=lf

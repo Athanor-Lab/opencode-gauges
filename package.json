@@ -50,6 +50,7 @@
   "scripts": {
     "dev": "bun run src/cli.ts",
     "test": "bun --conditions=browser test",
+    "test:live": "bun run scripts/live-test.ts",
     "build:gui": "bun run scripts/build-gui.ts",
     "typecheck": "tsc --noEmit"
   },

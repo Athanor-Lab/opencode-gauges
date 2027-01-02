@@ -14,7 +14,8 @@ The number goes up when a release is made, not at every commit.
 
 ## Changes
 
-- `master` only takes pull requests, and only when the tests pass on Linux and macOS.
+- `master` only takes pull requests, and only when the tests pass on Linux, macOS and Windows.
+- `bun run test:live` runs the plugin in the `opencode` on your PATH, with a Meridian that only exists in the test. GitHub does it with the newest OpenCode at every pull request and every 6 hours.
 - When people who use the plugin will notice a change, add a line to `Unreleased` in `CHANGELOG.md`, written for them.
 - `gui/init.js` is built: run `bun run build:gui` after changing what it uses.
 - Pin every GitHub Action to a commit, with its version in a comment.
