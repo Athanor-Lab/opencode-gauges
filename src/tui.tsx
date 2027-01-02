@@ -6,7 +6,7 @@ import { createActivityTracker, createReplyWatcher } from "./activity.js";
 import { PlanCard, SessionCard } from "./cards.js";
 import { planTitle, renderPanel } from "./format.js";
 import { createEarlierReader } from "./models-reader.js";
-import { PITSTOP_EVENT, readPauses, type Pause } from "./pause.js";
+import { askPauses, PAUSES_RETRY_S, PITSTOP_EVENT, readPauses, type Pause } from "./pause.js";
 import { PitStop, Quotas, type LimitsOutput, type ProvidersInput, type ProvidersOutput, type SettingsInput } from "./rpc.js";
 import { loadPrices } from "./pricing.js";
 import { SessionDialog } from "./session-dialog.js";
@@ -176,9 +176,13 @@ export default Plugin.define({
     }
 
     void loadPrices().then(setPrices);
-    // Only what it says from now on is an event.
     const pitstop = context.client.rpc(PitStop);
-    void pitstop.status({}).then((status) => setPauses(readPauses(status)), () => {});
+    let nextPauses: Timer | undefined;
+    void askPauses(
+      () => pitstop.status({}),
+      (status) => setPauses(readPauses(status)),
+      (run) => (nextPauses = setTimeout(run, PAUSES_RETRY_S * 1_000)),
+    );
     void syncSettings();
     // Also when the session changes to a model of another provider.
     createEffect(on(current, (target) => void update(target, STARTUP_MAX_AGE_MS)));
@@ -341,6 +345,7 @@ export default Plugin.define({
 
     return () => {
       clearInterval(timer);
+      clearTimeout(nextPauses);
       unsubscribe();
     };
   },

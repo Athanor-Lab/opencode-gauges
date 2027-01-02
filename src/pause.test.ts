@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isHeld, pauseRows, readPauses, type Pause } from "./pause.js";
+import { askPauses, isHeld, pauseRows, readPauses, type Pause } from "./pause.js";
 
 const NOW = new Date(2026, 11, 31, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -31,4 +31,29 @@ test("reads what opencode-pitstop says, and survives anything else", () => {
   ]);
   expect([isHeld(read, "main"), isHeld(read, "child")]).toEqual([true, false]);
   for (const status of [undefined, null, 3, {}, { stops: "x" }, { stops: [null, 3, {}, { sinceMs: 1 }, { sinceMs: "1", sessions: [] }] }]) expect(readPauses(status)).toEqual([]);
+});
+
+test("asks again until opencode-pitstop is there, and gives up where nobody has it", async () => {
+  const later: Array<() => void> = [];
+  const told: unknown[] = [];
+  let answers: unknown[] = [];
+  const ask = async () => {
+    const answer = answers.shift();
+    if (answer === "missing") throw new Error("rpc.not_found");
+    return answer;
+  };
+  async function play(given: unknown[]): Promise<number> {
+    answers = given;
+    told.length = 0;
+    let asked = 1;
+    await askPauses(ask, (status) => told.push(status), (run) => later.push(run));
+    for (; later.length; asked++) {
+      later.shift()!();
+      await Bun.sleep(0);
+    }
+    return asked;
+  }
+  expect([await play([{ stops: [] }]), told]).toEqual([1, [{ stops: [] }]]);
+  expect([await play(["missing", undefined, { stops: [1] }]), told]).toEqual([3, [{ stops: [1] }]]);
+  expect([await play(Array(20).fill("missing")), told]).toEqual([6, []]);
 });

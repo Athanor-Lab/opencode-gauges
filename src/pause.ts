@@ -33,6 +33,22 @@ export function readPauses(status: unknown): Pause[] {
   });
 }
 
+/** opencode-pitstop can start after the window. Who doesn't have it is asked only this many times. */
+const TRIES = 6;
+export const PAUSES_RETRY_S = 5;
+
+/**
+ * Hears what opencode-pitstop has stopped already: what it does from now on comes as an event.
+ * `ask` answers undefined or fails when nobody is there, and `later` runs the next try.
+ */
+export async function askPauses(
+  ask: () => Promise<unknown>, tell: (status: unknown) => void, later: (run: () => void) => void, tries = TRIES,
+): Promise<void> {
+  const status = await ask().catch(() => undefined);
+  if (status !== undefined) tell(status);
+  else if (tries > 1) later(() => void askPauses(ask, tell, later, tries - 1));
+}
+
 const objectOf = (value: unknown) => (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
 
 export const isHeld = (pauses: readonly Pause[], sessionID: string): boolean => pauses.some(({ sessions }) => sessions.includes(sessionID));
