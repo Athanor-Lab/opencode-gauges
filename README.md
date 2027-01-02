@@ -53,7 +53,7 @@ Then the Activity card also says when the work resumes.
 
 The card follows the model of the session: change model, and it shows that provider's limits or credits.
 
-<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-gauges/master/assets/providers.png" alt="The plan card for Claude, ChatGPT, GitHub Copilot and OpenRouter" width="900">
+<img src="https://raw.githubusercontent.com/Athanor-Lab/opencode-gauges/master/assets/providers.png" alt="The plan card for Claude Max, with a 5-hour limit, for Claude Ultra, without one, and for ChatGPT, GitHub Copilot and OpenRouter" width="770">
 
 | Shows | Providers |
 | --- | --- |
