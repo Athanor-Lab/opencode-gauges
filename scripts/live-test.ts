@@ -74,12 +74,12 @@ async function ask<T>(method: string, input: object = {}, directory = project): 
   return answer.output;
 }
 
-/** The plugin starts a little after the folder is opened. */
+/** The plugin starts a little after the folder is opened, and OpenCode can still be reading the providers by then. */
 async function ready(directory = project): Promise<void> {
   const endMs = Date.now() + START_MS;
   for (let last: unknown; ; await Bun.sleep(250)) {
     try {
-      return void (await ask("providers", {}, directory));
+      return void (await providerOf(directory));
     } catch (error) {
       last = error;
     }
