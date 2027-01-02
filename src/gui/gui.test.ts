@@ -369,6 +369,8 @@ describe("provider settings", () => {
     // Settings search and the app find a row by an ID that stays.
     expect(rows.map((node) => node.props["id"])).toEqual(["gauges-source-claude-agent", "gauges-source-office"]);
     const [first, second] = all(page).filter((node) => node.type === "select");
+    // The app opens a menu below the first one with its key.
+    expect([first?.props["key"], second?.props["key"]]).toEqual(["claude-agent", "office"]);
     expect(first?.props["value"]).toBe("automatic");
     expect(first?.props["options"].map((item: any) => item.label)).toEqual(["Automatic", "Meridian", "Disabled"]);
     expect(second?.props).toMatchObject({ disabled: false, value: "meridian" });
@@ -809,6 +811,17 @@ describe("activity", () => {
     await app.emit("form.cancelled", { id: "frm_1", sessionID: "root" });
     expect(card(app.draw(), "Activity")).not.toContain("Waiting for you");
     expect(loaders()).toBe(2);
+  });
+
+  test("hears about a stop also when opencode-pitstop starts after the window", async () => {
+    const stop = { limit: { label: "5-hour limit", percent: 98 }, sinceMs: NOW, untilMs: NOW + 7_830_000, sessions: ["root"] };
+    const options: NonNullable<Parameters<typeof start>[0]> = { busyMs: NOW };
+    const app = await start(options);
+    await app.emit("session.execution.started", { sessionID: "root" });
+    expect(card(app.draw(), "Activity")).toContain("Working");
+    options.pitstop = { stops: [stop] };
+    await app.tick();
+    expect(card(app.draw(), "Activity")).toContain("Stopped");
   });
 
   test("says when opencode-pitstop lets the work go on, and stands still", async () => {

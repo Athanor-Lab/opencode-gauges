@@ -138,6 +138,17 @@ function readPauses(status) {
     ];
   });
 }
+var TRIES = 6;
+var PAUSES_RETRY_S = 5;
+async function askPauses(ask, tell, later, tries = TRIES) {
+  const status = await ask().catch(() => {
+    return;
+  });
+  if (status !== undefined)
+    tell(status);
+  else if (tries > 1)
+    later(() => void askPauses(ask, tell, later, tries - 1));
+}
 var objectOf = (value) => typeof value === "object" && value !== null ? value : {};
 var isHeld = (pauses, sessionID) => pauses.some(({ sessions }) => sessions.includes(sessionID));
 function pauseRows(pauses, sessionIDs, nowMs) {
@@ -858,6 +869,7 @@ function createProviderSettings(ui, server, task2, changed, onSave) {
           title: providerID,
           description: configured ? "Set in options.meridian" : undefined
         }, ui.select({
+          key: providerID,
           options: sourcesFor(choice),
           value: source,
           disabled: current.isSaving,
@@ -1799,10 +1811,14 @@ module.exports = plugin.defineWindow((ctx) => {
       if (CHANGES.has(event.type) && sessionID === store.routed() && dialog.IsOpen(DETAILS))
         store.loadContext();
     });
-  async function loadPauses() {
+  async function readStatus() {
     const { ok, json } = await server.RpcAsync(PITSTOP_ID, "status", {});
-    if (ok)
-      store.handle(PITSTOP_EVENT, json?.output);
+    return ok ? json?.output : undefined;
+  }
+  let nextPauses;
+  function loadPauses() {
+    task.cancel(nextPauses);
+    askPauses(readStatus, (status) => store.handle(PITSTOP_EVENT, status), (run) => nextPauses = task.delay(PAUSES_RETRY_S, run));
   }
   server.Connected.Connect((up) => {
     if (!up)
@@ -1908,7 +1924,10 @@ module.exports = plugin.defineWindow((ctx) => {
     if (now)
       changed.Fire();
   });
-  ctx.Disposing.Connect(() => task.cancel(timer));
+  ctx.Disposing.Connect(() => {
+    task.cancel(timer);
+    task.cancel(nextPauses);
+  });
   follow();
   loadPauses();
   tick();

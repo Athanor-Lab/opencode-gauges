@@ -73,6 +73,8 @@ export function createProviderSettings(
           title: providerID,
           description: configured ? "Set in options.meridian" : undefined,
         }, ui.select({
+          // Without it, every menu opens below the first row.
+          key: providerID,
           options: sourcesFor(choice),
           value: source,
           disabled: current.isSaving,

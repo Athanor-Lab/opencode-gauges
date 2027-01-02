@@ -2,7 +2,7 @@
  * The window half of the plugin in OpenCode Desktop: the Session, Activity and plan cards in
  * a column at the right of the window. `bun run build:gui` bundles it into `gui/init.js`.
  */
-import { PITSTOP_EVENT, PITSTOP_ID } from "../pause.js";
+import { askPauses, PAUSES_RETRY_S, PITSTOP_EVENT, PITSTOP_ID } from "../pause.js";
 import { isFolderGone } from "../session.js";
 import { PROVIDERS_EVENT, RPC_ID, SETTINGS_EVENT } from "../types.js";
 import type { Task, Ui, WindowContext } from "./host.js";
@@ -103,15 +103,19 @@ module.exports = plugin.defineWindow((ctx) => {
       const { sessionID } = event.data as { sessionID?: string };
       if (CHANGES.has(event.type) && sessionID === store.routed() && dialog.IsOpen(DETAILS)) void store.loadContext();
     });
-  /** Only what opencode-pitstop says from now on is an event. Without it there are no pauses. */
-  async function loadPauses(): Promise<void> {
+  async function readStatus(): Promise<unknown> {
     const { ok, json } = await server.RpcAsync(PITSTOP_ID, "status", {});
-    if (ok) store.handle(PITSTOP_EVENT, (json as { output?: unknown } | undefined)?.output);
+    return ok ? (json as { output?: unknown } | undefined)?.output : undefined;
+  }
+  let nextPauses: unknown;
+  function loadPauses(): void {
+    task.cancel(nextPauses);
+    void askPauses(readStatus, (status) => store.handle(PITSTOP_EVENT, status), (run) => (nextPauses = task.delay(PAUSES_RETRY_S, run)));
   }
   server.Connected.Connect((up) => {
     if (!up) return;
     follow();
-    void loadPauses();
+    loadPauses();
   });
   models.Changed.Connect(() => {
     providers.reset();
@@ -221,9 +225,12 @@ module.exports = plugin.defineWindow((ctx) => {
     focused = now;
     if (now) changed.Fire();
   });
-  ctx.Disposing.Connect(() => task.cancel(timer));
+  ctx.Disposing.Connect(() => {
+    task.cancel(timer);
+    task.cancel(nextPauses);
+  });
 
   follow();
-  void loadPauses();
+  loadPauses();
   tick();
 });
