@@ -167,6 +167,7 @@ function clockOf(ms, nowMs) {
 var RPC_ID = "opencode-gauges";
 var CLAUDE_ID = "claude-agent";
 var SETTINGS_EVENT = `rpc.${RPC_ID}.settings`;
+var PROVIDERS_EVENT = `rpc.${RPC_ID}.providers`;
 var DEFAULT_SETTINGS = { fullTokens: false };
 
 // src/session.ts

@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import { createLimits } from "./limits.js";
 import { createLimitsReader } from "./reader.js";
+import { testSettings } from "../scripts/test-settings.js";
 import { createContext, draw, FOOTER_WIDTH, tokens, type PretendedContext } from "./test-sidebar.js";
 import plugin from "./tui.js";
 import type { QuotaState } from "./types.js";
@@ -97,12 +98,13 @@ test("/quota and the sidebar follow a custom Meridian session, /quota-now refres
     options: { meridian: ["team-proxy"] },
     provider: { get: async () => ({ data: { settings: { baseURL: "https://proxy.example.com/v1", apiKey: "x" } } }) },
   };
-  const read = createLimitsReader(context, createLimits({ file: null }));
+  const read = createLimitsReader(context, createLimits({ file: null }), testSettings().store);
+  let reading: ReturnType<typeof read> | undefined;
   const rpc = pretended.context.client.rpc;
   pretended.context.data.location.provider.list = () => [{ id: "team-proxy", integrationID: "shared-login" }];
   pretended.context.client.rpc = (input) => ({
     ...rpc(input),
-    limits: ({ id, maxAgeMs, providerID }) => read(id, maxAgeMs, providerID),
+    limits: ({ id, maxAgeMs, providerID }) => (reading = read(id, maxAgeMs, providerID)),
   });
   const realFetch = globalThis.fetch;
   let utilization = 0.42;
@@ -111,11 +113,12 @@ test("/quota and the sidebar follow a custom Meridian session, /quota-now refres
     pretended.addSession({ id: "main", model: { id: "claude-opus-5-6", providerID: "team-proxy" } });
     pretended.setRoute({ type: "session", sessionID: "main" });
     await start(pretended, null);
-    utilization = 0.73;
-    pretended.run("quota");
-    expect(pretended.toasts[0]?.message).toContain("42%");
+    await reading;
     const footer = await draw(pretended, () => pretended.slots["sidebar.footer"]!({ sessionID: "main" }), FOOTER_WIDTH);
     expect(await footer.title()).toBe("Meridian");
+    pretended.run("quota");
+    expect(pretended.toasts[0]?.message).toContain("42%");
+    utilization = 0.73;
     await pretended.run("quota-now");
     expect(pretended.toasts[1]?.message).toContain("73%");
   } finally {

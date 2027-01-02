@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { errorOf, planTitle, renderPanel } from "./format.js";
 import { createLimits } from "./limits.js";
 import { createLimitsReader, type Integrations } from "./reader.js";
+import { createSettings } from "./settings.js";
+import { createSources } from "./sources.js";
+import { testSettings } from "../scripts/test-settings.js";
 
 const ROOT = join(import.meta.dir, "..");
 const realFetch = globalThis.fetch;
@@ -49,13 +52,89 @@ test("answers like the plugin, and never hands out a credential", async () => {
   expect(await read("openrouter", 60_000)).toEqual({ state: null });
 });
 
+function proxy(configured = false) {
+  const settings = { baseURL: "https://proxy.example.com/v1", apiKey: "x" };
+  const item = { id: "work", settings };
+  const context = {
+    ...pretend({}),
+    options: { meridian: configured ? ["work"] : [] },
+    provider: { get: async () => ({ data: item }), list: async () => ({ data: [item] }) },
+  };
+  const { store, file } = testSettings();
+  const sources = createSources(context, store);
+  const read = createLimitsReader(context, createLimits({ file: null }), createSettings(file));
+  const sent: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    sent.push(url);
+    return Response.json({ buckets: [{ type: "five_hour", utilization: 0.42 }] });
+  }) as unknown as typeof fetch;
+  return { settings, sources, read, sent };
+}
+
+test("the reader applies changes when opencode-pitstop asks by ID alone", async () => {
+  const { sources, read, sent } = proxy();
+  await sources.save({ ...(await sources.list())[0]!, source: "meridian" });
+  expect((await read("work", 0)).state).toMatchObject({ name: "Meridian", rows: [{ percent: 42 }] });
+  await sources.save({ ...(await sources.list())[0]!, source: "disabled" });
+  expect(await read("work", 0)).toEqual({ state: null, disabled: true });
+  expect(sent).toEqual(["https://proxy.example.com/v1/usage/quota"]);
+});
+
+test("a choice wins over the option, and the option holds again at another address", async () => {
+  const { sources, read, sent, settings } = proxy(true);
+  await sources.save({ ...(await sources.list())[0]!, source: "disabled" });
+  expect(await read("work", 0)).toEqual({ state: null, disabled: true });
+  await sources.save({ ...(await sources.list())[0]!, source: "automatic" });
+  expect(await read("work", 0)).toEqual({ state: null });
+  settings.baseURL = "https://second.example.com/v1";
+  expect((await read("work", 0)).state?.name).toBe("Meridian");
+  expect(sent).toEqual(["https://second.example.com/v1/usage/quota"]);
+});
+
+test("neither Automatic nor the provider list probes a server for Meridian", async () => {
+  const { sources, read, sent } = proxy();
+  expect(await sources.list()).toMatchObject([{ providerID: "work", source: "automatic" }]);
+  expect(await read("work", 0)).toEqual({ state: null });
+  expect(await read("work", null)).toEqual({ state: null });
+  expect(sent).toEqual([]);
+});
+
+test("a plugin with only saved connections still reads as in 0.8.0", async () => {
+  const { store } = testSettings();
+  await store.changeSources(() => [{ provider: "claude-agent", source: "disabled" }]);
+  const limits = createLimits({ file: null, fetchClaude: async () => ({ ok: false, error: "expired" }) });
+  const read = createLimitsReader(pretend({}), limits, store);
+  expect((await read("claude-agent", 0)).state?.name).toBe("Claude");
+});
+
+test("an unreadable settings file counts as no choices", async () => {
+  const provider = { get: async () => ({ data: { settings: {} } }) };
+  const read = createLimitsReader({ ...pretend({}), provider }, createLimits({ file: null }), createSettings(tmpdir()));
+  expect(await read("work", 0)).toEqual({ state: null });
+});
+
+test("a failed provider lookup cannot turn a disabled provider back on", async () => {
+  const { store } = testSettings();
+  await store.changeSources(() => [{ provider: "claude-agent", source: "disabled" }]);
+  const provider = { get: async () => { throw new Error("Provider unavailable"); } };
+  let requests = 0;
+  const limits = createLimits({ file: null, fetchClaude: async () => {
+    requests++;
+    return { ok: false, error: "expired" };
+  } });
+  const read = createLimitsReader({ ...pretend({}), provider }, limits, store);
+  const result = await read("claude-agent", 0);
+  expect(requests).toBe(0);
+  expect(result.state).toBeNull();
+});
+
 test("a Meridian provider has plan limits and never inherits Claude Agent's reply", async () => {
   const limits = createLimits({ file: null, fetchClaude: async () => ({ ok: false, error: "no_credentials" }) });
   const read = createLimitsReader({
     ...pretend({}),
     options: { meridian: ["work"] },
     provider: { get: async () => ({ data: { settings: { baseURL: "https://proxy.example.com/v1", apiKey: "x" } } }) },
-  }, limits);
+  }, limits, testSettings().store);
   globalThis.fetch = (async () => new Response(null, { status: 401 })) as unknown as typeof fetch;
   await read.hear("local", { rateLimit: { unifiedWindows: { seven_day: { utilization: 0.28, resetsAt: 1_900_000_000 } } } });
   expect((await read("claude-agent", 0)).state).toMatchObject({ hasLimits: true, rows: [{ percent: 28 }] });
@@ -83,14 +162,14 @@ test("only listed providers use Meridian, with their own settings and no saved s
     return Response.json({ buckets: [{ type: "five_hour", utilization: 0.42 }] });
   }) as unknown as typeof fetch;
   const limits = createLimits({ file: null });
-  const read = createLimitsReader(context, limits);
+  const read = createLimitsReader(context, limits, testSettings().store);
   expect((await read("work", 0)).state).toMatchObject({ name: "Meridian", hasLimits: true, rows: [{ percent: 42 }] });
   expect((await read("shared-login", 0, "other")).state?.rows[0]?.percent).toBe(42);
   expect(await read("work", 0, "unlisted")).toEqual({ state: null });
   expect((await read("gone", 0)).state).toMatchObject({ error: "meridian_provider", hasLimits: true });
   expect(await read("unrelated-meridian", 0)).toEqual({ state: null });
   for (const meridian of [undefined, "work", { work: true }]) {
-    const disabled = createLimitsReader({ ...context, options: { meridian } }, limits);
+    const disabled = createLimitsReader({ ...context, options: { meridian } }, limits, testSettings().store);
     expect(await disabled("work", 0)).toEqual({ state: null });
   }
   expect(lookedUp).toEqual(["work", "other", "gone"]);
@@ -110,7 +189,7 @@ test("OpenCode's own anthropic provider, pointed at Meridian as its guide says, 
     ...pretend({ anthropic: { type: "key", key: "a real Anthropic key" } }),
     options: { meridian: ["anthropic"] },
     provider: { get: async () => ({ data: { settings: { baseURL: "http://127.0.0.1:3456/v1", apiKey: "x" } } }) },
-  }, createLimits({ file: null }));
+  }, createLimits({ file: null }), testSettings().store);
   expect((await read("anthropic", 0)).state).toMatchObject({ name: "Meridian", rows: [{ percent: 31 }] });
   expect(urls).toEqual(["http://127.0.0.1:3456/v1/usage/quota"]);
 });
@@ -123,7 +202,7 @@ test("a Meridian that couldn't read the limits keeps the last ones and says so",
     ...pretend({}),
     options: { meridian: ["work"] },
     provider: { get: async () => ({ data: { settings: { baseURL: "https://proxy.example.com/v1", apiKey: "x" } } }) },
-  }, createLimits({ file: null }));
+  }, createLimits({ file: null }), testSettings().store);
   // Right after it starts there is nothing yet: the card says so, and asks again later.
   const first = (await read("work", 0)).state!;
   expect(first).toMatchObject({ rows: [], fetchedAtMs: null, error: "unread", hasLimits: true });
@@ -149,7 +228,7 @@ test("lists the Meridian setting to check without echoing private values", async
       if (providerID === "missing") throw new Error("private lookup failure");
       return { data: { settings } };
     } },
-  }, createLimits({ file: null }));
+  }, createLimits({ file: null }), testSettings().store);
   const panel = async (id: string) => {
     const { state } = await read(id, 0);
     expect(state).not.toBeNull();
@@ -169,7 +248,7 @@ test("a cached Meridian window disappears when its reset passes", async () => {
     ...pretend({}),
     options: { meridian: ["work"] },
     provider: { get: async () => ({ data: { settings } }) },
-  }, createLimits({ file: null }));
+  }, createLimits({ file: null }), testSettings().store);
   const now = Date.now;
   const start = now();
   globalThis.fetch = (async () => Response.json({ buckets: [
@@ -190,7 +269,7 @@ test.each([undefined, "invalid", 1e30])("Meridian windows expire from the last f
     ...pretend({}),
     options: { meridian: ["work"] },
     provider: { get: async () => ({ data: { settings: { baseURL: "https://proxy.example.com", apiKey: "x" } } }) },
-  }, createLimits({ file: null }));
+  }, createLimits({ file: null }), testSettings().store);
   const now = Date.now;
   const start = now();
   const hour = 3_600_000;
@@ -218,7 +297,7 @@ test("the card shows the age of Meridian's observations while the cache uses the
     ...pretend({}),
     options: { meridian: ["work"] },
     provider: { get: async () => ({ data: { settings: { baseURL: "https://proxy.example.com", apiKey: "x" } } }) },
-  }, createLimits({ file: null }));
+  }, createLimits({ file: null }), testSettings().store);
   const now = Date.now;
   const start = now();
   const minute = 60_000;
@@ -260,7 +339,7 @@ test("separates Meridian caches by URL and key and keeps both private", async ()
     return Response.json({ profile: "private-profile", buckets: [{ type: "seven_day", utilization: count / 10 }] });
   }) as unknown as typeof fetch;
   try {
-    const read = createLimitsReader(context, createLimits({ file }));
+    const read = createLimitsReader(context, createLimits({ file }), testSettings().store);
     const cached = async () => (await read("team-proxy", 60_000)).state?.rows[0]?.percent;
     expect(await cached()).toBe(10);
     expect(await cached()).toBe(10);

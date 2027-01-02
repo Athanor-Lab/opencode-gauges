@@ -6,6 +6,39 @@ export const CLAUDE_ID = "claude-agent";
 
 /** The event the server part sends when a setting changes. */
 export const SETTINGS_EVENT = `rpc.${RPC_ID}.settings`;
+export const PROVIDERS_EVENT = `rpc.${RPC_ID}.providers`;
+
+export const SOURCES = [
+  { value: "automatic", label: "Automatic" },
+  { value: "meridian", label: "Meridian" },
+  { value: "disabled", label: "Disabled" },
+] as const;
+export type QuotaSource = (typeof SOURCES)[number]["value"];
+
+export interface SavedSource {
+  provider: string;
+  /** Fingerprint of the base URL, if the provider has one. */
+  address?: string;
+  source: QuotaSource;
+}
+
+export interface ProviderChange {
+  providerID: string;
+  source: QuotaSource;
+  /** Identifies the provider, address and previous choice without showing the URL. */
+  scope: string;
+}
+
+export interface ProviderChoice extends ProviderChange {
+  /** The source comes from options.meridian until the user chooses another. */
+  configured: boolean;
+  /** It has a base URL of its own, which Meridian needs. */
+  hasAddress: boolean;
+}
+
+export interface ProviderEvent {
+  providerID: string;
+}
 
 export interface Settings {
   /** Writes tokens with all their digits, "524,454", and not as "524K". */
