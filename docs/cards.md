@@ -41,7 +41,7 @@ The `│` on a bar marks how much of the limit's window is gone. When the bar is
 
 A limit says 0% only when it isn't used at all and 100% only when it is used up. When the numbers are more than five minutes old, the title tells their age, such as `Claude plan · 14m ago`. If a request fails, the last known numbers stay with the reason below: `Can't reach Anthropic` when no answer arrived, or the code of the answer, such as `HTTP 500 from Anthropic`.
 
-The plan comes from the login Claude Code saved, which still uses the names from before October 30, 2026: Max 20x is shown as Ultra and Max 5x as Max. It is left out with `CLAUDE_CODE_OAUTH_TOKEN`.
+The plan comes from the login Claude Code saved. That file can still have an old name of a plan, and the card shows today's: Pro, Max or Ultra. Ultra has no 5-hour limit, so its card doesn't show one. The plan is left out with `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ## Session
 
