@@ -175,6 +175,7 @@ function quotaTarget(directory, providerID, id = providerID) {
   return {
     key: JSON.stringify([directory, providerID, id]),
     directory,
+    providerID,
     ids: id === providerID ? { id } : { id, providerID }
   };
 }
